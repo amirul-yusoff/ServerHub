@@ -53,5 +53,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName} now"; Flags: nowait postinstall skipifsilent runascurrentuser
 Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent
 
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""ServerHub\SendBackupList"""; Flags: runhidden; RunOnceId: "SendBackupList"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\updates"
+Type: files; Name: "{app}\jtkms.key"
+Type: files; Name: "{app}\backup.log"

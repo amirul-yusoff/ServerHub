@@ -18,6 +18,11 @@ internal sealed class UpdateInfo
     [JsonPropertyName("description")] public string? Description { get; set; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; set; }
     public bool Available => Status == "update_available";
+
+    [JsonIgnore] public string Server { get; set; } = "";
+    /// <summary>Why the https address failed, when another address answered.</summary>
+    [JsonIgnore] public string? Problem { get; set; }
+    [JsonIgnore] public bool CanInstall => Available && ApiConfig.CanInstallFrom(Server);
 }
 
 /// <summary>Checks JTKMS > Server Hub, downloads, verifies SHA-256, then installs silently.</summary>
@@ -27,10 +32,28 @@ internal static class Updater
 
     public static string CurrentVersion { get; } = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
+    /// <summary>Tries each address in ApiConfig.CheckServers. If all fail, the first error is shown.</summary>
     public static async Task<UpdateInfo> CheckAsync()
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var req = new HttpRequestMessage(HttpMethod.Get, ApiConfig.CheckVersionUrl(CurrentVersion));
+        Exception? first = null;
+        foreach (string server in ApiConfig.CheckServers)
+        {
+            try
+            {
+                var info = await CheckAsync(server, first == null ? 15 : 6);
+                info.Server = server;
+                info.Problem = first == null ? null : Explain(first);
+                return info;
+            }
+            catch (Exception ex) when (first != null || ex is HttpRequestException or OperationCanceledException) { first ??= ex; }
+        }
+        throw first!;
+    }
+
+    private static async Task<UpdateInfo> CheckAsync(string server, int seconds)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+        using var req = new HttpRequestMessage(HttpMethod.Get, ApiConfig.CheckVersionUrl(server, CurrentVersion));
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var res = await Http.SendAsync(req, limit.Token);
         int code = (int)res.StatusCode;
@@ -51,6 +74,7 @@ internal static class Updater
     public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<int> progress)
     {
         // Never trust the answer for a path or URL: build both from a checked version number
+        if (!info.CanInstall) throw new InvalidOperationException("Updates are only installed from an https address.");
         string version = info.LatestVersion ?? "";
         if (!Regex.IsMatch(version, @"^\d+\.\d+\.\d+\z")) throw new InvalidOperationException("Invalid version number from JTKMS.");
         if (!Regex.IsMatch(info.Sha256 ?? "", @"^[0-9a-fA-F]{64}\z")) throw new InvalidOperationException("JTKMS did not send the file fingerprint (SHA-256).");
@@ -60,7 +84,7 @@ internal static class Updater
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, $"ServerHub_Setup_{version}.exe");
 
-        using (var res = await Http.GetAsync(ApiConfig.DownloadUrl(version), HttpCompletionOption.ResponseHeadersRead))
+        using (var res = await Http.GetAsync(ApiConfig.DownloadUrl(info.Server, version), HttpCompletionOption.ResponseHeadersRead))
         {
             if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"Download failed with error {(int)res.StatusCode}.");
             long total = res.Content.Headers.ContentLength ?? 0, done = 0;

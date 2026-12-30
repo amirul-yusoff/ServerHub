@@ -238,7 +238,10 @@ internal sealed class UpdatePage : UserControl
             connection(true, info.Available);
             state.Text = info.Available ? $"Version {info.LatestVersion} is available" + (info.IsMandatory ? " (required)" : "") : "ServerHub is up to date";
             notes.Text = $"You have version {Updater.CurrentVersion}." + (info.Available && !string.IsNullOrWhiteSpace(info.Description) ? "\n\nWhat's new\n" + info.Description!.Trim() : "");
-            install.Visible = info.Available;
+            if (info.Problem != null)
+                notes.Text += $"\n\nChecked with {info.Server}, because the first address did not answer:\n{info.Problem}"
+                    + (info.Available && !info.CanInstall ? "\n\nFix https to update from here, or install the new version by hand." : "");
+            install.Visible = info.CanInstall;
         }
         catch (Exception ex)
         {
@@ -259,7 +262,7 @@ internal sealed class UpdatePage : UserControl
         }
 
         // Never closes ServerHub when the user says No, even if required: it may be needed to fix the server
-        if (ask && info is { Available: true } && MessageBox.Show(FindForm(),
+        if (ask && info is { CanInstall: true } && MessageBox.Show(FindForm(),
                 $"ServerHub {info.LatestVersion} is available. You have {Updater.CurrentVersion}." + (info.IsMandatory ? "\nThis update is required." : "") + "\n\nUpdate now? ServerHub will close and reopen.",
                 "ServerHub", MessageBoxButtons.YesNo, info.IsMandatory ? MessageBoxIcon.Warning : MessageBoxIcon.Question) == DialogResult.Yes)
             await InstallAsync();
@@ -267,7 +270,7 @@ internal sealed class UpdatePage : UserControl
 
     private async Task InstallAsync()
     {
-        if (busy || info is not { Available: true }) return;
+        if (busy || info is not { CanInstall: true }) return;
         SetBusy(true);
         bar.Value = 0;
         bar.Visible = true;

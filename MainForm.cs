@@ -10,6 +10,9 @@ internal sealed class MainForm : Form
     private readonly CancellationTokenSource closing = new();
     private ScanResult? scan;
     private bool scanning;
+    private readonly ServerKind kind = ServerKind.Detect();
+    private readonly VmPage vm;
+    private VmReport? vmReport;
 
     // Dashboard
     private readonly Stat health = new("Server health"), cpu = new("Processor"), memory = new("Memory"), disk = new("Fullest drive"), kaspersky = new("Kaspersky");
@@ -49,10 +52,12 @@ internal sealed class MainForm : Form
         var updates = new UpdatePage(SetConnection);
         var apps = new AppsPage(closing.Token);
         var tasks = new TasksPage(closing.Token);
+        vm = new VmPage(kind, closing.Token, r => { vmReport = r; if (scan != null) ShowScan(scan); });
 
         AddPage(side, "\uE80F", "Dashboard", BuildDashboard());
         AddPage(side, "\uE9D9", "Running Apps", apps, apps.Opened);
         AddPage(side, "\uEDA2", "Capacity", BuildCapacity());
+        AddPage(side, "\uE977", "VM and Backup", vm);
         AddPage(side, "\uE912", "Services", BuildServices());
         AddPage(side, "\uE823", "Scheduled Tasks", tasks, tasks.Opened);
         AddPage(side, "\uE8A5", "Server Logs", logs, logs.Opened);
@@ -184,6 +189,7 @@ internal sealed class MainForm : Form
             if (closing.IsCancellationRequested) return;
             scan = r;
             ShowScan(r);
+            _ = vm.LoadAsync();                          // slower, so the dashboard does not wait for it
         }
         catch (Exception ex) 
         {
@@ -206,8 +212,9 @@ internal sealed class MainForm : Form
     private void ShowScan(ScanResult r)
     {
         scanTime.Text = "Last scan " + Ui.Date(r.Time);
-        int bad = r.Findings.Count(f => f.Level == Level.Bad), warn = r.Findings.Count - bad;
-        health.Set(bad > 0 ? "Critical" : warn > 0 ? "Warning" : "Healthy", r.Findings.Count == 0 ? "Nothing needs attention" : $"{bad} critical, {warn} warning",
+        var all = r.Findings.Concat(vmReport?.Findings ?? new()).OrderByDescending(f => f.Level).ToList();
+        int bad = all.Count(f => f.Level == Level.Bad), warn = all.Count - bad;
+        health.Set(bad > 0 ? "Critical" : warn > 0 ? "Warning" : "Healthy", all.Count == 0 ? "Nothing needs attention" : $"{bad} critical, {warn} warning",
             bad > 0 ? Level.Bad : warn > 0 ? Level.Warn : Level.Ok);
         cpu.Set(r.CpuPercent + "%", $"{r.Cores} logical processors", r.CpuPercent >= 90 ? Level.Warn : Level.Ok, r.CpuPercent);
         memory.Set(r.MemoryPercent + "%", $"{Ui.Size((long)r.MemoryFree)} free of {Ui.Size((long)r.MemoryTotal)}",
@@ -219,9 +226,11 @@ internal sealed class MainForm : Form
         kaspersky.Set(k.Version ?? "Not found", k.Main == null ? "No protection application" : "Protection: " + (k.Protection ?? "not reported"),
             r.Findings.Where(f => f.Title.StartsWith("Kaspersky")).Select(f => (Level?)f.Level).Max() ?? Level.Ok);
 
-        findings.SetRows(r.Findings.Select(f => new Row(new[] { f.Level == Level.Bad ? "Critical" : "Warning", f.Title, f.Detail }, f.Level)).ToList(), "Nothing needs attention.");
-        details.SetRows(Pairs(("Name", r.Server + (r.Domain == "" ? "" : "." + r.Domain)), ("IP address", r.Ip), ("Windows", r.Os), ("Processor", r.Cpu),
-            ("Last restart", $"{Ui.Date(r.Boot)} (running for {Ui.Span(r.Time - r.Boot)})")), "");
+        findings.SetRows(all.Select(f => new Row(new[] { f.Level == Level.Bad ? "Critical" : "Warning", f.Title, f.Detail }, f.Level)).ToList(), "Nothing needs attention.");
+        var info = Pairs(("Name", r.Server + (r.Domain == "" ? "" : "." + r.Domain)), ("Server type", kind.Text), ("IP address", r.Ip), ("Windows", r.Os), ("Processor", r.Cpu),
+            ("Last restart", $"{Ui.Date(r.Boot)} (running for {Ui.Span(r.Time - r.Boot)})"));
+        if (kind.Role == Role.Vm) info.InsertRange(2, Pairs(("Latest backup", vmReport?.LatestText ?? "Checking...")));
+        details.SetRows(info, "");
 
         drives.SetRows(r.Drives.Select(d => new Row(new[] { d.Name, d.Label, Ui.Size(d.Total), Ui.Size(d.Free), d.UsedPercent + "%" }, DriveLevel(d))).ToList(), "No drive found.");
         var ramLevel = r.MemoryPercent >= ApiConfig.MemoryWarnUsedPercent ? Level.Warn : Level.Ok;

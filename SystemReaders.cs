@@ -1,12 +1,13 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Xml.Linq;
 
 namespace ServerHub;
 
 internal sealed record AppRow(string Name, string Description, int Pid, int Count, double Cpu, long Memory, string User, string Services, DateTime? Started);
 internal sealed record AppSnapshot(List<AppRow> Processes, ulong MemoryTotal, ulong MemoryFree, double Cpu);
-internal sealed record TaskRow(string Name, string Folder, string State, DateTime? LastRun, string Result, Level? Mark, DateTime? NextRun, string RunAs, string Action, bool Failed);
+internal sealed record TaskRow(string Name, string Folder, string State, DateTime? LastRun, string Result, Level? Mark, DateTime? NextRun, string RunAs, string Action, bool Failed, bool Overdue, string Schedule, string LastResult, string Problem);
 
 /// <summary>Running programs with CPU, memory and user.</summary>
 internal static class AppReader
@@ -110,17 +111,23 @@ internal static class AppReader
     }
 }
 
-/// <summary>Windows Task Scheduler, read only.</summary>
+/// <summary>Reads Windows Task Scheduler. Changes are in TaskManager.</summary>
 internal static class TaskReader
 {
-    public static List<TaskRow> Read(bool includeWindows, List<string> problems, CancellationToken stop)
+    public static dynamic Connect()
     {
         var type = Type.GetTypeFromProgID("Schedule.Service") ?? throw new InvalidOperationException("Task Scheduler is not available.");
         dynamic service = Activator.CreateInstance(type)!;
         service.Connect();
+        return service;
+    }
+
+    public static List<TaskRow> Read(bool includeWindows, List<string> problems, CancellationToken stop)
+    {
+        dynamic service = Connect();
         var rows = new List<TaskRow>();
         ReadFolder(service.GetFolder("\\"), includeWindows, rows, problems, stop);
-        return rows.OrderByDescending(r => r.Failed).ThenBy(r => r.Folder).ThenBy(r => r.Name).ToList();
+        return rows.OrderByDescending(r => r.Failed || r.Overdue).ThenBy(r => r.Folder).ThenBy(r => r.Name).ToList();
     }
 
     private static void ReadFolder(dynamic folder, bool includeWindows, List<TaskRow> rows, List<string> problems, CancellationToken stop)
@@ -151,8 +158,22 @@ internal static class TaskReader
                     action = (int)a.Type == 0 ? $"{(string?)a.Path} {(string?)a.Arguments}".Trim() : "(not a program)";
                 }
                 catch { /* no action */ }
+
+                bool overdue = false;
+                string schedule = "", problem = "", lastResult = text;
+                try
+                {
+                    var xml = XElement.Parse((string)t.Xml);
+                    schedule = Plan.Read(TaskXml.Child(xml, "Triggers")).ToString();
+                    // An old "Success" must not hide a task that stopped running. Windows' own tasks wait for idle time, so they are not checked.
+                    if (state is 2 or 3 && next != null && !TaskManager.IsWindows(path) && TaskXml.IsOverdue(xml, last, DateTime.Now))
+                        (overdue, text, mark) = (true, last == null ? "Overdue: never ran" : $"Overdue: last ran {last:dd/MM/yyyy}", Level.Bad);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) { /* shown without schedule */ }
+                if (Accounts.IsSid(user)) problem = "Account not found. It was probably deleted, so the task cannot sign in.";
+                bool failed = state != 1 && last != null && Explain(result).Item2 == Level.Bad;
                 rows.Add(new TaskRow(name, path, state switch { 1 => "Disabled", 2 => "Queued", 3 => "Ready", 4 => "Running", _ => "Unknown" },
-                    last, text, mark, state == 1 ? null : next, user, action, mark == Level.Bad && state != 1));
+                    last, text, mark, state == 1 ? null : next, user, action, failed, overdue, schedule, lastResult, problem));
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { problems.Add($"{name}: {ex.Message}"); }
         }
@@ -163,7 +184,7 @@ internal static class TaskReader
     }
 
     // Task Scheduler uses 30/11/1999 (or an empty date) for "never"
-    private static DateTime? Date(Func<object?> read)
+    internal static DateTime? Date(Func<object?> read)
     {
         try { return read() is DateTime d && d.Year > 2000 ? d : null; } catch { return null; }
     }

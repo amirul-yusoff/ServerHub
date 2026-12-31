@@ -202,7 +202,8 @@ internal static class LogReader
             string target = Who("Target"), actor = Who("Subject"), member = V("MemberName") != "" ? V("MemberName") : V("MemberSid");
             return ev.Id switch
             {
-                4625 => new ActivityRow(ev.TimeCreated!.Value, target, action, V("IpAddress") != "" ? V("IpAddress") : V("WorkstationName"), FailReason(V("SubStatus"), V("Status")), alert),
+                4625 => new ActivityRow(ev.TimeCreated!.Value, target, action, FailedFrom(V("IpAddress"), V("WorkstationName"), V("LogonType")),
+                    FailReason(V("SubStatus"), V("Status")) + FailedBy(V("LogonType"), V("ProcessName")), alert),
                 4740 => new ActivityRow(ev.TimeCreated!.Value, V("TargetUserName"), action, V("TargetDomainName"), "Too many wrong passwords", alert),
                 4728 or 4732 or 4756 => new ActivityRow(ev.TimeCreated!.Value, actor, action, "", $"{member} added to {target}", alert),
                 _ => new ActivityRow(ev.TimeCreated!.Value, actor, action, "", target, alert),
@@ -227,6 +228,21 @@ internal static class LogReader
         return d;
     }
 
+    /// <summary>IP address of a failed sign-in, or "This server" when it started here. Windows records no IP then.</summary>
+    internal static string FailedFrom(string ip, string computer, string type)
+    {
+        if (ip is "127.0.0.1" or "::1" || (ip == "" && type is "2" or "4" or "5" or "7")) return "This server";
+        return ip == "" ? computer : computer == "" ? ip : $"{ip} ({computer})";
+    }
+
+    internal static string FailedBy(string type, string process)
+    {
+        string by = type switch { "2" => "typed on this server or Run as", "3" => "network", "4" => "scheduled task", "5" => "service", "7" => "unlock", "10" => "Remote Desktop", _ => "" };
+        string file = process[(process.LastIndexOf('\\') + 1)..];
+        by = string.Join(", ", new[] { by, file }.Where(s => s != ""));
+        return by == "" ? "" : $" ({by})";
+    }
+
     internal static string FailReason(string sub, string status)
     {
         string code = sub is "" or "0x0" ? status : sub;
@@ -234,6 +250,7 @@ internal static class LogReader
         {
             "0xc0000064" => "User does not exist",
             "0xc000006a" => "Wrong password",
+            "0xc000005e" => "Domain controller not available",
             "0xc0000234" => "Account is locked out",
             "0xc0000072" => "Account is disabled",
             "0xc0000071" => "Password has expired",

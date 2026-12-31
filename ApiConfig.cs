@@ -49,6 +49,7 @@ internal static class ApiConfig
     // ---- Log files shown in "Server Logs" (newest file of each pattern) ----
     public static readonly (string Name, string Folder, string Pattern)[] LogFiles =
     {
+        ("ServerHub task changes", AppContext.BaseDirectory, TaskManager.LogName),
         ("JTKMS Security Monitor", @"C:\script", "security-monitor*.log"),
         ("MySQL",                  @"C:\wamp64\logs", "mysql*.log"),
         ("MariaDB",                @"C:\wamp64\logs", "mariadb*.log"),

@@ -89,18 +89,20 @@ internal sealed class AppsPage : UserControl
     }
 }
 
-/// <summary>Tasks in Windows Task Scheduler, failed ones first.</summary>
+/// <summary>Tasks in Windows Task Scheduler, problems first. Create, edit, run, enable and disable.</summary>
 internal sealed class TasksPage : UserControl
 {
-    private readonly ComboBox scope = Ui.Combo(210, "Server tasks", "Include Windows tasks"), filter = Ui.Combo(150, "All", "Failed", "Running", "Disabled");
+    private readonly ComboBox scope = Ui.Combo(210, "Server tasks", "Include Windows tasks"), filter = Ui.Combo(150, "All", "Failed", "Overdue", "Running", "Disabled");
     private readonly TextBox search, full = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, BackColor = Color.White, Font = new Font("Consolas", 9.5f), PlaceholderText = "Select a task to see what it runs" };
-    private readonly Table table = new(4, ("Task", 0), ("Folder", 105), ("State", 80), ("Last run", 145), ("Last result", 190), ("Next run", 145), ("Run as", 115));
-    private readonly Label status = Ui.Text("", 9f, false, Ui.TextMuted);
+    private readonly Table table = new(4, ("Task", 0), ("Folder", 105), ("State", 80), ("Last run", 145), ("Last result", 215), ("Next run", 145), ("Run as", 115));
+    private readonly Label status = Ui.Text("", 9f, false, Ui.TextMuted), message = Ui.Text("", 9.5f, false, Ui.TextMuted);
+    private readonly Button create, edit, run, toggle;
     private readonly CancellationToken closing;
     private List<TaskRow> tasks = new();
     private List<string> problems = new();
     private CancellationTokenSource? running;
-    private bool opened;
+    private string selected = "";                          // stays selected after a refresh
+    private bool opened, busy;
 
     public TasksPage(CancellationToken closing)
     {
@@ -108,17 +110,24 @@ internal sealed class TasksPage : UserControl
         search = Ui.Search("Search task", ShowRows);
         filter.SelectedIndexChanged += (_, _) => ShowRows();
         scope.SelectedIndexChanged += async (_, _) => await LoadAsync();
-        table.SelectionChanged += (_, _) => full.Text = table.Selected?.Tag is TaskRow t
-            ? $"Task:    {t.Folder.TrimEnd('\\')}\\{t.Name}\r\nRuns:    {t.Action}\r\nResult:  {t.Result}" : "";
+        table.CurrentCellChanged += (_, _) => ShowSelected();        // SelectionChanged comes too early: it still gives the row before
+        create = Ui.Button("New Task", false, CreateTask);
+        edit = Ui.Button("Edit", false, async () => await EditAsync());
+        run = Ui.Button("Run Now", false, async () => await RunAsync());
+        toggle = Ui.Button("Disable", false, async () => await ToggleAsync());
 
-        var bar = Ui.Bar(scope, filter, search, Ui.Button("Refresh", true, async () => await LoadAsync()),
+        var bar = Ui.Bar(scope, filter, search, Ui.Button("Refresh", true, async () => { Say(""); await LoadAsync(); }),
             Ui.Button("Export CSV", false, () => MainForm.ExportCsv(this, "scheduled_tasks", table.Columns.Cast<DataGridViewColumn>().Select(c => c.HeaderText), table.Data)));
-        var page = MainForm.Stack("Scheduled Tasks", bar, status, new Card(table), new Card(full, Ui.S(10)));
+        var actions = Ui.Bar(create, edit, run, toggle, message);
+        var page = MainForm.Stack("Scheduled Tasks", bar, actions, status, new Card(table), new Card(full, Ui.S(10)));
         page.RowStyles[2] = new RowStyle(SizeType.AutoSize);
-        page.RowStyles[3] = new RowStyle(SizeType.Percent, 78);
-        page.RowStyles[4] = new RowStyle(SizeType.Percent, 22);
+        page.RowStyles[3] = new RowStyle(SizeType.AutoSize);
+        page.RowStyles[4] = new RowStyle(SizeType.Percent, 74);
+        page.RowStyles[5] = new RowStyle(SizeType.Percent, 26);
+        status.Margin = new Padding(0);
         page.Dock = DockStyle.Fill;
         Controls.Add(page);
+        ShowSelected();
     }
 
     public async void Opened()
@@ -138,6 +147,7 @@ internal sealed class TasksPage : UserControl
         tasks = new();
         problems = found;
         table.Loading = true;
+        ShowSelected();
         status.Text = "Reading...";
         try
         {
@@ -161,12 +171,105 @@ internal sealed class TasksPage : UserControl
     private void ShowRows()
     {
         if (table.Loading) return;
-        string find = search.Text.Trim();
-        var rows = tasks.Where(t => filter.SelectedIndex switch { 1 => t.Failed, 2 => t.State == "Running", 3 => t.State == "Disabled", _ => true }
+        string find = search.Text.Trim(), keep = selected;
+        var rows = tasks.Where(t => filter.SelectedIndex switch { 1 => t.Failed, 2 => t.Overdue, 3 => t.State == "Running", 4 => t.State == "Disabled", _ => true }
                 && (find == "" || $"{t.Name} {t.Folder} {t.Action} {t.RunAs}".Contains(find, StringComparison.OrdinalIgnoreCase)))
             .Select(t => new Row(new[] { t.Name, t.Folder, t.State, Ui.Date(t.LastRun), t.Result, Ui.Date(t.NextRun), t.RunAs }, t.Mark, t)).ToList();
         table.SetRows(rows, "No task matches this filter.");
-        int failed = tasks.Count(t => t.Failed);
-        status.Text = $"Tasks: {rows.Count:N0}. Failed on last run: {failed}" + (problems.Count > 0 ? $". Could not read {problems.Count} ({problems[0]})" : "");
+        int at = rows.FindIndex(r => Id((TaskRow)r.Tag!) == keep);
+        if (at >= 0) table.CurrentCell = table[0, at];
+        ShowSelected();
+        status.Text = $"Tasks: {rows.Count:N0}. Failed on last run: {tasks.Count(t => t.Failed)}. Overdue: {tasks.Count(t => t.Overdue)}"
+            + (problems.Count > 0 ? $". Could not read {problems.Count} ({problems[0]})" : "");
+    }
+
+    // ------------------------------------------------------------ selected task
+    private static string Id(TaskRow t) => TaskManager.FullName(t.Folder, t.Name);
+    private TaskRow? Current => table.Selected?.Tag as TaskRow;
+
+    private void ShowSelected()
+    {
+        var t = Current;
+        if (t != null) selected = Id(t);
+        full.Text = t == null ? "" : $"Task:      {Id(t)}\r\nRuns:      {t.Action}\r\nSchedule:  {t.Schedule}\r\nRun as:    {t.RunAs}\r\nLast run:  {Ui.Date(t.LastRun)}, {t.LastResult}"
+            + (t.Overdue ? (t.LastRun == null ? "\r\nOverdue:   its scheduled time has passed, but it never ran." : "\r\nOverdue:   it has missed its schedule since then. The result above is from that old run.") : "")
+            + (t.Problem != "" ? "\r\nProblem:   " + t.Problem : "")
+            + (TaskManager.IsWindows(t.Folder) ? "\r\nView only: this task belongs to Windows." : "");
+        bool can = t != null && !busy && !TaskManager.IsWindows(t.Folder);
+        create.Enabled = !busy;
+        edit.Enabled = toggle.Enabled = can;
+        run.Enabled = can && t!.State is not ("Running" or "Disabled");
+        toggle.Text = t?.State == "Disabled" ? "Enable" : "Disable";
+    }
+
+    private void Say(string text, Level? level = null)
+    {
+        message.Text = text;
+        message.ForeColor = level is { } l ? Ui.ColorOf(l) : Ui.TextMuted;
+    }
+
+    private bool Ask(string text) => MessageBox.Show(FindForm(), text, "ServerHub", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    /// <summary>Does the work without freezing the window, says how it went and reads the list again.</summary>
+    private async Task DoAsync(string doing, Func<(string Text, Level Level)> work)
+    {
+        if (busy) return;
+        busy = true;
+        ShowSelected();
+        Say(doing);
+        (string Text, Level Level) result;
+        try { result = await Task.Run(work); }
+        catch (Exception ex) { result = (TaskManager.Explain(ex), Level.Bad); }
+        busy = false;
+        if (closing.IsCancellationRequested) return;
+        Say(result.Text, result.Level);
+        await LoadAsync();
+    }
+
+    private async void CreateTask()
+    {
+        if (busy) return;
+        using var f = new TaskEditor(null, (form, password) => { TaskManager.Add(form, password); selected = TaskManager.FullName("\\", form.Name); return Task.CompletedTask; });
+        string keep = selected;
+        if (f.ShowDialog(FindForm()) != DialogResult.OK) { selected = keep; return; }
+        Say("Task created. Click Run Now to test it.", Level.Ok);
+        await LoadAsync();
+    }
+
+    private async Task EditAsync()
+    {
+        if (busy || Current is not { } t) return;
+        busy = true;
+        ShowSelected();
+        Say("Opening...");
+        try
+        {
+            var (old, xml) = await Task.Run(() => TaskManager.Load(t.Folder, t.Name));
+            if (closing.IsCancellationRequested) return;
+            Say("");
+            using var f = new TaskEditor(old, (form, password) => { TaskManager.Save(t.Folder, old, form, xml, password); return Task.CompletedTask; });
+            if (f.ShowDialog(FindForm()) != DialogResult.OK) return;
+            Say("Task saved. Click Run Now to test it.", Level.Ok);
+        }
+        catch (Exception ex) { Say(TaskManager.Explain(ex), Level.Bad); return; }
+        finally { busy = false; if (!closing.IsCancellationRequested) ShowSelected(); }
+        await LoadAsync();
+    }
+
+    private async Task RunAsync()
+    {
+        if (busy || Current is not { } t || !Ask($"Run this task now?\n\n{t.Name}\n\nIt runs:\n{t.Action}")) return;
+        await DoAsync($"Starting {t.Name}...", () => TaskManager.Run(t.Folder, t.Name)
+            ? ($"{t.Name} started. Click Refresh to see its result.", Level.Ok)
+            : ($"{t.Name} did not start. Click Edit and enter the account's password again.", Level.Bad));
+    }
+
+    private async Task ToggleAsync()
+    {
+        if (busy || Current is not { } t) return;
+        bool on = t.State == "Disabled";
+        if (!Ask(on ? $"Enable this task?\n\n{t.Name}\n\nIt will run on its schedule again: {t.Schedule}" : $"Disable this task?\n\n{t.Name}\n\nIt will not run until it is enabled again."
+                + (t.State == "Running" ? " The run in progress continues." : ""))) return;
+        await DoAsync(on ? "Enabling..." : "Disabling...", () => { TaskManager.Enable(t.Folder, t.Name, on); return ($"{t.Name} {(on ? "enabled" : "disabled")}.", Level.Ok); });
     }
 }

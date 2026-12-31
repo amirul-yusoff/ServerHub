@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <!-- Change ONLY this line for a new release. Must match JTKMS > Server Hub. -->
-    <Version>1.6.2</Version>
+    <Version>1.6.3</Version>
 
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>

@@ -107,7 +107,7 @@ internal sealed class ActivityPage : UserControl
     private readonly ComboBox who = Ui.Combo(150, "Other users", "Everyone"), period = Ui.Combo(130, Period.Names), kind = Ui.Combo(170, "All activity", "Sign-ins only", "Needs review");
     private readonly TextBox search;
     private readonly Table now = new(1, ("Signed-in user", 0), ("State", 120), ("From", 150), ("Computer", 170), ("Signed in", 170), ("Last active", 170));
-    private readonly Table history = new(2, ("Time", 160), ("User", 230), ("Action", 180), ("From", 150), ("Detail", 0));
+    private readonly Table history = new(2, ("Time", 160), ("User", 190), ("Action", 150), ("From", 200), ("Detail", 0));
     private readonly Label status = Ui.Text("", 9f, false, Ui.TextMuted);
     private readonly CancellationToken closing;
     private List<SessionRow> sessions = new();
